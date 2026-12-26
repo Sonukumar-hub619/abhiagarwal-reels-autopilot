@@ -1,0 +1,84 @@
+name: Abhiagarwal Instagram Reels Autopilot (6 PM IST, 10-min Gap)
+
+on:
+  schedule:
+    # Wave 1: 6:00 PM IST (12:30 UTC) -> schedules up to 9 Reels (6:01, 6:11, ..., 7:21 PM IST)
+    - cron: "30 12 * * *"
+    # Wave 2: 7:30 PM IST (14:00 UTC) -> schedules next up to 9 Reels (7:31, 7:41, ..., 8:51 PM IST)
+    - cron: "0 14 * * *"
+    # Wave 3: 9:00 PM IST (15:30 UTC) -> schedules next up to 9 Reels (9:01, 9:11, ..., 10:21 PM IST)
+    - cron: "30 15 * * *"
+  workflow_dispatch:
+    inputs:
+      max_posts:
+        description: "Max Reels to schedule in this manual wave (1-9)"
+        required: false
+        default: "8"
+      dry_run:
+        description: "Dry run (true/false)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: abhiagarwal-reels-autopilot
+  cancel-in-progress: false
+
+jobs:
+  publish_reels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify ffmpeg (skip apt-get if preinstalled)
+        run: |
+          if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+            echo "ffmpeg & ffprobe already installed — skipping apt-get!"
+            ffmpeg -version | head -n 1
+          else
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+
+      - name: Run Drive -> Frame-0 Cover -> Buffer Reels Autopilot
+        env:
+          DRIVE_FOLDER_ID: "1bsWV9Zu0ZzPK0rGL4oOsIhWM5K0uP0p9"
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          BUFFER_ORG_ID: ${{ secrets.BUFFER_ORG_ID }}
+          BUFFER_CHANNEL_ID: ${{ secrets.BUFFER_CHANNEL_ID }}
+          MAX_POSTS_PER_WAVE: ${{ github.event.inputs.max_posts || '9' }}
+          GAP_MINUTES: "10"
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: python3 autopilot/run_autopilot.py
+
+      - name: Commit updated state.json (3-attempt retry)
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet autopilot/state.json; then
+            echo "No state changes to commit."
+            exit 0
+          fi
+          git add autopilot/state.json
+          git commit -m "chore: update posted Reels state [skip ci]"
+          for i in 1 2 3; do
+            git pull --rebase origin main || true
+            if git push origin HEAD:main; then
+              echo "State pushed cleanly!"
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1
